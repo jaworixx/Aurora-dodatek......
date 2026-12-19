@@ -1,0 +1,614 @@
+(function () {
+  'use strict';
+
+  /* ================= KONFIGURACJA ================= */
+  // Adres Twojej bazy Firebase Realtime Database (bez końcowego /)
+  const DB_URL = 'https://aurora-8d289-default-rtdb.europe-west1.firebasedatabase.app';
+  // Wspólny kod grupy – ustawcie taki sam u wszystkich osób
+  const ROOM = 'moja-ekipa';
+  // Świat, na którym działa dodatek (dane są zbierane tylko od postaci z tego świata)
+  const WORLD = 'helios';
+
+  // Lista startowa herosów. Po pierwszej edycji w okienku lista jest zapamiętywana
+  // i (przy połączeniu z bazą) wspólna dla całej ekipy, a ta lista z kodu nie jest już używana.
+  const DEFAULT_HEROES = {
+    'Opętany Paladyn': ['Andarum Ilami', 'Świątynia Andarum', 'Świątynia Andarum - zejście lewe','Świątynia Andarum - zejście prawe', 'Świątynia Andarum - podziemia', 'Świątynia Andarum - biblioteka','Świątynia Andarum - lokum mnichów', 'Krypty Dusz Śniegu p.3','Krypty Dusz Śniegu p.2','Krypty Dusz Śniegu p.1','Cmentarzysko Szerpów','Skały Mroźnych Śpiewów',],
+    'Piekielny Kościej': ['Nazwa mapy D', 'Nazwa mapy E'],
+  };
+
+  // zabezpieczenie: na innym świecie dodatek się nie uruchamia
+  if (location.hostname.split('.')[0] !== WORLD) return;
+
+  const GREEN_SEC = 30;        // po wyjściu z mapy: zielona jeszcze przez 30 s
+  const YELLOW_SEC = 120;      // potem żółta do 2 min, powyżej czerwona
+  const RESET_SEC = 900;       // po 15 min bez nikogo na mapie: dioda gaśnie, czas wraca do 0:00
+  const FOUND_EXPIRE_SEC = 15; // po tylu sekundach oznaczenie „ZNALEZIONY” wygasa samo
+  const HEARTBEAT_MS = 15000;
+  const FRESH_MS = 45000;      // brak sygnału dłużej niż to = gracz uznany za wyszłego
+  const POLL_MS = 5000;
+  /* ================================================ */
+
+  // --- motywy kolorystyczne ---
+  const THEMES = [
+    { id: 'dark', name: 'Ciemny' },
+    { id: 'gold', name: 'Złoty' },
+    { id: 'blue', name: 'Niebieski' },
+    { id: 'green', name: 'Zielony' }
+  ];
+
+  const CSS = [
+    '#hh-box{--bg:rgba(20,20,25,.95);--hd:#2b2b33;--bd:#555;--tx:#eee;--mt:#9a9aa5;--ac:#8cf;--hv:rgba(255,255,255,.07);}',
+    '#hh-box[data-theme="gold"]{--bg:rgba(30,22,10,.95);--hd:#4a3512;--bd:#b8892b;--tx:#f3e3b8;--mt:#b59a63;--ac:#ffcf5c;--hv:rgba(255,207,92,.09);}',
+    '#hh-box[data-theme="blue"]{--bg:rgba(10,18,32,.95);--hd:#16335c;--bd:#3a6ea5;--tx:#dbe9ff;--mt:#8aa5c8;--ac:#5cb8ff;--hv:rgba(92,184,255,.09);}',
+    '#hh-box[data-theme="green"]{--bg:rgba(10,24,16,.95);--hd:#1c4a2c;--bd:#3d9a5c;--tx:#dcf5e4;--mt:#8fb89c;--ac:#5fe38b;--hv:rgba(95,227,139,.09);}',
+    '#hh-box{position:fixed;z-index:2147483647;width:230px;background:var(--bg);color:var(--tx);',
+    'font:12px Arial,sans-serif;border:1px solid var(--bd);border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.6);',
+    'transition:background .4s,border-color .4s;}',
+    '#hh-box .hh-head{padding:7px 9px;background:var(--hd);border-radius:7px;cursor:move;display:flex;align-items:center;',
+    'gap:6px;user-select:none;touch-action:none;transition:background .4s;}',
+    '#hh-box.open .hh-head{border-bottom-left-radius:0;border-bottom-right-radius:0;}',
+    '#hh-box .hh-title{flex:1;font-weight:bold;letter-spacing:1px;color:var(--ac);transition:color .4s;}',
+    '#hh-box .hh-short{display:none;font-weight:bold;color:var(--ac);}',
+    '#hh-box .hh-mini{display:none;align-items:center;gap:4px;}',
+    '#hh-box .hh-btn{background:none;border:1px solid var(--bd);color:var(--tx);border-radius:4px;cursor:pointer;',
+    'padding:0 6px;font-size:12px;line-height:18px;transition:background .2s;}',
+    '#hh-box .hh-btn:hover{background:var(--hv);}',
+    '#hh-box .hh-arrow{transition:transform .3s;font-size:10px;}',
+    '#hh-box.open .hh-arrow{transform:rotate(180deg);}',
+    '#hh-box.compact{width:auto;}',
+    '#hh-box.compact .hh-head{border-radius:7px;padding:6px 8px;}',
+    '#hh-box.compact .hh-title,#hh-box.compact .hh-btn,#hh-box.compact .hh-arrow,#hh-box.compact .hh-wrap{display:none;}',
+    '#hh-box.compact .hh-short{display:inline;}',
+    '#hh-box.compact .hh-mini{display:flex;}',
+    '#hh-box .hh-mini .hh-dot{margin:0;}',
+    '#hh-box .hh-wrap{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s ease;}',
+    '#hh-box.open .hh-wrap{grid-template-rows:1fr;}',
+    '#hh-box .hh-inner{overflow:hidden;min-height:0;}',
+    '#hh-box .hh-body{padding:6px;max-height:60vh;overflow:auto;}',
+    '#hh-box .hh-in{animation:hhIn .25s ease both;}',
+    '#hh-box .hh-hero{padding:7px 6px;cursor:pointer;border-bottom:1px solid var(--bd);transition:background .2s,padding-left .15s;display:flex;align-items:center;}',
+    '#hh-box .hh-hero:hover{background:var(--hv);padding-left:11px;}',
+    '#hh-box .hh-back{cursor:pointer;color:var(--ac);margin-bottom:6px;}',
+    '#hh-box .hh-back:hover{text-decoration:underline;}',
+    '#hh-box .hh-name{font-weight:bold;margin-bottom:6px;color:var(--ac);}',
+    '#hh-box .hh-row{padding:5px 6px;border-bottom:1px solid var(--bd);border-left:3px solid transparent;',
+    'transition:background .2s,border-color .3s;}',
+    '#hh-box .hh-row:hover{background:var(--hv);}',
+    '#hh-box .hh-row.here{border-left-color:var(--ac);}',
+    '#hh-box .hh-top{display:flex;align-items:center;}',
+    '#hh-box .hh-map{flex:1;}',
+    '#hh-box .hh-time{font-size:11px;color:var(--mt);font-variant-numeric:tabular-nums;margin-left:6px;}',
+    '#hh-box .hh-names{margin-left:16px;color:var(--mt);font-size:11px;min-height:13px;}',
+    '#hh-box .hh-dot{width:10px;height:10px;border-radius:50%;background:#666;margin-right:6px;flex:none;',
+    'transition:background .4s,box-shadow .4s;}',
+    '#hh-box .hh-dot.g{background:#2ecc40;animation:hhPulse 1.6s infinite;}',
+    '#hh-box .hh-dot.y{background:#ffdc00;box-shadow:0 0 5px #ffdc00;}',
+    '#hh-box .hh-dot.r{background:#ff4136;box-shadow:0 0 5px #ff4136;}',
+    '#hh-box .hh-dot.f{background:#ff4136;box-shadow:0 0 6px #ff4136;animation:hhDotBlink 1s ease-in-out infinite;}',
+    '#hh-box .hh-flag{background:none;border:1px solid var(--bd);color:var(--mt);border-radius:4px;cursor:pointer;padding:0 5px;font-size:11px;line-height:16px;margin-left:6px;transition:background .2s,color .2s,border-color .2s;}',
+    '#hh-box .hh-flag:hover{background:var(--hv);color:var(--tx);}',
+    '#hh-box .hh-del{background:none;border:1px solid var(--bd);color:#ff6b61;border-radius:4px;cursor:pointer;padding:0 5px;font-size:11px;line-height:16px;margin-left:6px;}',
+    '#hh-box .hh-del:hover{background:rgba(255,65,54,.2);}',
+    '#hh-box .hh-row.found{border-left-color:#ff4136;animation:hhBlink 1s ease-in-out infinite;}',
+    '#hh-box .hh-row.found .hh-flag{color:#ff4136;border-color:#ff4136;}',
+    '#hh-box .hh-alertdot{display:none;width:8px;height:8px;border-radius:50%;background:#ff4136;margin-left:8px;animation:hhDotBlink 1s ease-in-out infinite;}',
+    '#hh-box .hh-alertdot.on{display:inline-block;}',
+    '#hh-box.alert .hh-head{animation:hhHeadBlink 1s ease-in-out infinite;}',
+    '#hh-box .hh-foot{margin-top:8px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;}',
+    '#hh-box .hh-input{flex:1;min-width:0;background:rgba(0,0,0,.35);color:var(--tx);border:1px solid var(--bd);border-radius:4px;padding:3px 5px;font:12px Arial,sans-serif;}',
+    '#hh-box .hh-link{color:var(--ac);cursor:pointer;font-size:11px;margin-top:8px;display:inline-block;}',
+    '#hh-box .hh-link:hover{text-decoration:underline;}',
+    '@keyframes hhPulse{0%{box-shadow:0 0 0 0 rgba(46,204,64,.75);}70%{box-shadow:0 0 0 7px rgba(46,204,64,0);}',
+    '100%{box-shadow:0 0 0 0 rgba(46,204,64,0);}}',
+    '@keyframes hhBlink{0%,100%{background:rgba(255,65,54,0);}50%{background:rgba(255,65,54,.4);}}',
+    '@keyframes hhHeadBlink{0%,100%{background:var(--hd);}50%{background:#a82a22;}}',
+    '@keyframes hhDotBlink{0%,100%{opacity:1;}50%{opacity:.2;}}',
+    '@keyframes hhIn{from{opacity:0;transform:translateY(-5px);}to{opacity:1;transform:none;}}'
+  ].join('');
+
+  // --- odczyt danych z gry (stary i nowy interfejs) ---
+  // Skrypt działa w piaskownicy Tampermonkey, więc zmienne gry czytamy przez unsafeWindow
+  const W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+  const getNick = () => {
+    try { if (W.Engine && W.Engine.hero && W.Engine.hero.d && W.Engine.hero.d.nick) return W.Engine.hero.d.nick; } catch (e) {}
+    try { if (W.hero && W.hero.nick) return W.hero.nick; } catch (e) {}
+    return null;
+  };
+  const getMap = () => {
+    try { if (W.Engine && W.Engine.map && W.Engine.map.d && W.Engine.map.d.name) return W.Engine.map.d.name; } catch (e) {}
+    try { if (W.map && W.map.name) return W.map.name; } catch (e) {}
+    return null;
+  };
+
+  const key = s => String(s).replace(/[.$#\[\]\/]/g, '_');
+
+  // --- lista herosów (edytowalna w okienku) ---
+  let HEROES = {};
+  const TRACKED = {};   // tylko mapy z listy herosów trafiają do bazy
+
+  function normList(res) {
+    const arr = Array.isArray(res) ? res : Object.values(res || {});
+    return arr.filter(Boolean).map(function (it) {
+      return { n: String(it.n || ''), m: Array.isArray(it.m) ? it.m : Object.values(it.m || {}) };
+    }).filter(function (it) { return it.n; });
+  }
+  function fromList(list) {
+    const obj = {};
+    normList(list).forEach(function (it) { obj[it.n] = it.m.slice(); });
+    return obj;
+  }
+  function toList() {
+    return Object.keys(HEROES).map(function (n) { return { n: n, m: HEROES[n] }; });
+  }
+  function rebuildTracked() {
+    Object.keys(TRACKED).forEach(function (k) { delete TRACKED[k]; });
+    Object.keys(HEROES).forEach(function (h) {
+      HEROES[h].forEach(function (m) { TRACKED[m] = true; });
+    });
+  }
+  (function initHeroes() {
+    let saved = null;
+    try { saved = GM_getValue('hh_heroes', null); } catch (e) {}
+    if (saved) HEROES = fromList(saved);
+    else Object.keys(DEFAULT_HEROES).forEach(function (h) { HEROES[h] = DEFAULT_HEROES[h].slice(); });
+    rebuildTracked();
+  })();
+
+  // --- komunikacja z Firebase ---
+  // Tryb offline: dopóki DB_URL nie jest ustawiony, wszystko działa lokalnie
+  // (widzisz tylko siebie, bez połączenia z innymi graczami).
+  const OFFLINE = !DB_URL || DB_URL.includes('TWOJ-PROJEKT');
+
+  function api(method, path, body, cb) {
+    if (OFFLINE) return;
+    GM_xmlhttpRequest({
+      method,
+      url: DB_URL + '/rooms/' + key(ROOM) + '/' + key(WORLD) + '/' + path + '.json',
+      headers: { 'Content-Type': 'application/json' },
+      data: body ? JSON.stringify(body) : undefined,
+      onload: r => { if (cb) { try { cb(JSON.parse(r.responseText)); } catch (e) {} } },
+      onerror: () => {}
+    });
+  }
+
+  let nick = null, currentMap = null, data = {}, selected = null, open = false;
+  let compact = false, editing = false, lastEdit = 0;
+  let box = null, head = null, content = null, mini = null, themeIdx = 0;
+  let rows = [], heroItems = [], miniDots = [], found = {};
+  // tryb offline: historia map przetrwa odświeżenie gry
+  if (OFFLINE) { try { data = GM_getValue('hh_data', {}) || {}; found = GM_getValue('hh_found', {}) || {}; } catch (e) {} }
+
+  // oznaczenie herosa jako znalezionego na danej mapie (m = null usuwa oznaczenie)
+  function setFound(h, m) {
+    const k = key(h);
+    if (m) found[k] = { h: h, m: m, by: nick || '?', t: Date.now() }; else delete found[k];
+    if (OFFLINE) GM_setValue('hh_found', found);
+    else api(m ? 'PUT' : 'DELETE', 'found/' + k, m ? found[k] : null);
+    update();
+  }
+
+  function isFresh(f) {
+    return !!(f && f.m && Date.now() - f.t <= FOUND_EXPIRE_SEC * 1000);
+  }
+  function activeFound(h) {
+    const f = found[key(h)];
+    return isFresh(f) ? f : null;
+  }
+  // sprzątanie wygasłych oznaczeń (usuwa je ten, kto je ustawił)
+  function cleanupFound() {
+    Object.keys(found).forEach(function (k) {
+      const f = found[k];
+      if (f && !isFresh(f) && (OFFLINE || f.by === nick)) {
+        delete found[k];
+        if (OFFLINE) GM_setValue('hh_found', found);
+        else api('DELETE', 'found/' + k, null);
+      }
+    });
+  }
+
+  function saveState() {
+    GM_setValue('hh_state', { open: open, selected: selected, compact: compact });
+  }
+
+  function report(mapName, present) {
+    if (!nick || !mapName) return;
+    if (!TRACKED[mapName]) return;   // inne mapy nie są wysyłane
+    if (OFFLINE) {
+      const k = key(mapName);
+      data[k] = data[k] || {};
+      data[k][key(nick)] = { n: nick, p: present, t: Date.now() };
+      GM_setValue('hh_data', data);
+      return;
+    }
+    api('PUT', 'maps/' + key(mapName) + '/' + key(nick), { n: nick, p: present, t: Date.now() });
+  }
+
+  // --- obliczanie statusu mapy ---
+  // cls: '' (brak danych) | 'g' zielona | 'y' żółta | 'r' czerwona
+  function status(mapName) {
+    const entries = Object.values(data[key(mapName)] || {});
+    if (!entries.length) return { cls: '', names: [], age: null, empty: true };
+    const now = Date.now();
+    const active = entries.filter(e => e.p && now - e.t < FRESH_MS);
+    if (active.length) return { cls: 'g', names: active.map(e => e.n), age: null, empty: false };
+    const last = Math.max.apply(null, entries.map(e => e.t));
+    const age = (now - last) / 1000;
+    if (age >= RESET_SEC) return { cls: '', names: [], age: 0, empty: true };   // restart
+    const names = entries.filter(e => e.t === last).map(e => e.n);
+    const cls = age < GREEN_SEC ? 'g' : (age < YELLOW_SEC ? 'y' : 'r');
+    return { cls: cls, names: names, age: age, empty: false };
+  }
+
+  function fmt(sec) {
+    const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  // --- pozycja okienka (zapisywana między sesjami) ---
+  function setPos(x, y) {
+    const maxX = Math.max(0, window.innerWidth - box.offsetWidth);
+    const maxY = Math.max(0, window.innerHeight - head.offsetHeight);
+    box.style.left = Math.min(Math.max(0, x), maxX) + 'px';
+    box.style.top = Math.min(Math.max(0, y), maxY) + 'px';
+    box.style.right = 'auto';
+  }
+  function savePos() {
+    GM_setValue('hh_pos', { x: box.offsetLeft, y: box.offsetTop });
+  }
+
+  // --- motyw ---
+  function applyTheme() {
+    box.setAttribute('data-theme', THEMES[themeIdx].id);
+    box.querySelector('.hh-themebtn').title = 'Motyw: ' + THEMES[themeIdx].name + ' (kliknij, aby zmienić)';
+  }
+
+  // --- tryb kompaktowy ---
+  function setCompact(v) {
+    compact = v;
+    box.classList.toggle('compact', v);
+    saveState();
+    setPos(box.offsetLeft, box.offsetTop);
+  }
+
+  // --- edycja listy herosów i map ---
+  function commitHeroes() {
+    rebuildTracked();
+    lastEdit = Date.now();
+    const list = toList();
+    GM_setValue('hh_heroes', list);
+    if (!OFFLINE) api('PUT', 'config/heroes', list);
+    if (currentMap) report(currentMap, true);   // jeśli stoisz na nowo dodanej mapie
+    showList();
+  }
+  function addHero(name) {
+    name = String(name || '').trim();
+    if (!name || HEROES[name]) return;
+    HEROES[name] = [];
+    commitHeroes();
+  }
+  function removeHero(name) {
+    if (!confirm('Usunąć herosa „' + name + '” z listy?')) return;
+    delete HEROES[name];
+    if (found[key(name)]) setFound(name, null);
+    if (selected === name) { selected = null; editing = false; }
+    commitHeroes();
+  }
+  function addMap(h, m) {
+    m = String(m || '').trim();
+    if (!m || !HEROES[h] || HEROES[h].indexOf(m) !== -1) return;
+    HEROES[h].push(m);
+    commitHeroes();
+  }
+  function removeMap(h, m) {
+    if (!confirm('Usunąć mapę „' + m + '” z herosa „' + h + '”?')) return;
+    HEROES[h] = HEROES[h].filter(function (x) { return x !== m; });
+    const f = found[key(h)];
+    if (f && f.m === m) setFound(h, null);
+    commitHeroes();
+  }
+
+  // pole tekstowe + przycisk dodawania (klawisze nie wychodzą do gry)
+  function addBox(placeholder, onAdd, extra) {
+    const foot = el('div', 'hh-foot');
+    const input = el('input', 'hh-input');
+    input.type = 'text';
+    input.placeholder = placeholder;
+    ['keydown', 'keyup', 'keypress'].forEach(function (ev) {
+      input.addEventListener(ev, function (e) { e.stopPropagation(); });
+    });
+    const go = function () { const v = input.value; input.value = ''; onAdd(v); };
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
+    const btn = el('button', 'hh-btn', 'Dodaj');
+    btn.type = 'button';
+    btn.onclick = go;
+    foot.appendChild(input);
+    foot.appendChild(btn);
+    if (extra) foot.appendChild(extra);
+    return foot;
+  }
+  function link(text, fn) {
+    const a = el('div', 'hh-link', text);
+    a.onclick = fn;
+    return a;
+  }
+
+  // --- mini diody (tryb kompaktowy) ---
+  function buildMini() {
+    if (!mini) return;
+    mini.innerHTML = '';
+    miniDots = [];
+    if (!selected || !HEROES[selected]) return;
+    HEROES[selected].forEach(function (m) {
+      const d = el('span', 'hh-dot');
+      d.title = m;
+      mini.appendChild(d);
+      miniDots.push({ m: m, dot: d });
+    });
+  }
+
+  // --- zawartość okienka ---
+  function showList() {
+    if (selected && !HEROES[selected]) selected = null;
+    saveState();
+    content.innerHTML = '';
+    rows = []; heroItems = [];
+    buildMini();
+    if (!selected) {
+      Object.keys(HEROES).forEach(function (h, i) {
+        const d = el('div', 'hh-hero hh-in');
+        d.style.animationDelay = (i * 40) + 'ms';
+        const lab = el('span', '', h);
+        lab.style.flex = '1';
+        const ad = el('span', 'hh-alertdot');
+        d.appendChild(lab); d.appendChild(ad);
+        if (editing) {
+          const del = el('button', 'hh-del', '✕');
+          del.type = 'button';
+          del.title = 'Usuń herosa';
+          del.onclick = function (ev) { ev.stopPropagation(); removeHero(h); };
+          d.appendChild(del);
+        }
+        d.onclick = function () { selected = h; editing = false; showList(); };
+        content.appendChild(d);
+        heroItems.push({ h: h, dot: ad });
+      });
+      if (editing) {
+        content.appendChild(addBox('Nazwa nowego herosa', addHero));
+        content.appendChild(link('Gotowe', function () { editing = false; showList(); }));
+      } else {
+        content.appendChild(link('✎ edytuj listę', function () { editing = true; showList(); }));
+      }
+      update();
+      return;
+    }
+    const back = el('div', 'hh-back', '← wróć');
+    back.onclick = function () { selected = null; editing = false; showList(); };
+    content.appendChild(back);
+    content.appendChild(el('div', 'hh-name', selected));
+    HEROES[selected].forEach(function (m, i) {
+      const row = el('div', 'hh-row hh-in');
+      row.style.animationDelay = (i * 35) + 'ms';
+      const top = el('div', 'hh-top');
+      const dot = el('span', 'hh-dot');
+      const name = el('span', 'hh-map', m);
+      const time = el('span', 'hh-time', '');
+      top.appendChild(dot); top.appendChild(name); top.appendChild(time);
+      let flag = null;
+      if (editing) {
+        const del = el('button', 'hh-del', '✕');
+        del.type = 'button';
+        del.title = 'Usuń mapę';
+        del.onclick = function (ev) { ev.stopPropagation(); removeMap(selected, m); };
+        top.appendChild(del);
+      } else {
+        flag = el('button', 'hh-flag', '⚑');
+        flag.type = 'button';
+        flag.onclick = function (ev) {
+          ev.stopPropagation();
+          const f = activeFound(selected);
+          setFound(selected, (f && f.m === m) ? null : m);
+        };
+        top.appendChild(flag);
+      }
+      const names = el('div', 'hh-names', '');
+      row.appendChild(top); row.appendChild(names);
+      content.appendChild(row);
+      rows.push({ m: m, row: row, dot: dot, time: time, names: names, flag: flag });
+    });
+    if (editing) {
+      let extra = null;
+      if (currentMap) {
+        extra = el('button', 'hh-btn', '+ obecna mapa');
+        extra.type = 'button';
+        extra.title = 'Dodaj mapę, na której teraz stoisz: ' + currentMap;
+        extra.onclick = function () { addMap(selected, currentMap); };
+      }
+      content.appendChild(addBox('Nazwa mapy', function (v) { addMap(selected, v); }, extra));
+      content.appendChild(link('Gotowe', function () { editing = false; showList(); }));
+    } else {
+      content.appendChild(link('✎ edytuj mapy', function () { editing = true; showList(); }));
+    }
+    update();
+  }
+
+  // odświeża tylko kolory i teksty (bez przebudowy, żeby animacje się nie zrywały)
+  function update() {
+    if (!box) return;
+    let any = false;
+    Object.keys(found).forEach(function (k) { if (isFresh(found[k])) any = true; });
+    box.classList.toggle('alert', any);       // mruganie paska, gdy ktoś znalazł herosa
+
+    const sf = selected ? activeFound(selected) : null;
+    miniDots.forEach(function (d) {            // mini diody w trybie kompaktowym
+      const s = status(d.m);
+      const isF = !!(sf && sf.m === d.m);
+      const cls = 'hh-dot' + (isF ? ' f' : (s.cls ? ' ' + s.cls : ''));
+      if (d.dot.className !== cls) d.dot.className = cls;
+    });
+
+    if (!open || compact) return;
+    if (!selected) {
+      heroItems.forEach(function (it) {
+        it.dot.classList.toggle('on', !!activeFound(it.h));
+      });
+      return;
+    }
+    rows.forEach(function (r) {
+      const s = status(r.m);
+      const cls = 'hh-dot' + (s.cls ? ' ' + s.cls : '');
+      if (r.dot.className !== cls) r.dot.className = cls;
+      r.row.classList.toggle('here', r.m === currentMap);
+      const isF = !!(sf && sf.m === r.m);
+      r.row.classList.toggle('found', isF);
+      if (r.flag) r.flag.title = isF ? 'Usuń oznaczenie' : 'Oznacz jako znaleziony';
+      r.time.textContent = s.age !== null ? fmt(s.age) : '';
+      r.names.textContent = isF ? ('ZNALEZIONY' + (sf.by ? ' przez ' + sf.by : ''))
+                                : (s.empty ? 'brak danych' : s.names.join(', '));
+    });
+  }
+
+  function toggle() {
+    open = !open;
+    box.classList.toggle('open', open);
+    saveState();
+    if (open) showList();
+    setTimeout(function () { setPos(box.offsetLeft, box.offsetTop); }, 330);
+  }
+
+  // --- interfejs (tworzony dopiero po wejściu do gry) ---
+  function createUI() {
+    const st = document.createElement('style');
+    st.textContent = CSS;
+    document.head.appendChild(st);
+
+    box = document.createElement('div');
+    box.id = 'hh-box';
+    box.style.top = '60px';
+    box.style.left = '0px';
+    box.innerHTML =
+      '<div class="hh-head"><span class="hh-title">HEROSI</span><span class="hh-short">H</span>' +
+      '<span class="hh-mini"></span>' +
+      '<button class="hh-btn hh-themebtn" type="button">◐</button>' +
+      '<button class="hh-btn hh-compactbtn" type="button" title="Tryb kompaktowy">▭</button>' +
+      '<span class="hh-arrow">▼</span></div>' +
+      '<div class="hh-wrap"><div class="hh-inner"><div class="hh-body"></div></div></div>';
+    document.body.appendChild(box);
+    head = box.querySelector('.hh-head');
+    content = box.querySelector('.hh-body');
+    mini = box.querySelector('.hh-mini');
+
+    // motyw zapamiętany między sesjami
+    const savedTheme = GM_getValue('hh_theme', 'dark');
+    themeIdx = Math.max(0, THEMES.findIndex(function (t) { return t.id === savedTheme; }));
+    applyTheme();
+    box.querySelector('.hh-themebtn').addEventListener('click', function () {
+      themeIdx = (themeIdx + 1) % THEMES.length;
+      GM_setValue('hh_theme', THEMES[themeIdx].id);
+      applyTheme();
+    });
+    box.querySelector('.hh-compactbtn').addEventListener('click', function () { setCompact(true); });
+
+    // pozycja startowa: zapisana lub prawy górny róg
+    const saved = GM_getValue('hh_pos', null);
+    if (saved) setPos(saved.x, saved.y);
+    else setPos(window.innerWidth - 240, 60);
+
+    // przeciąganie (mysz i dotyk); krótkie kliknięcie = zwiń/rozwiń (w trybie kompaktowym: powiększ)
+    let drag = null;
+    head.addEventListener('pointerdown', function (e) {
+      if (e.target.closest('.hh-btn')) return;   // przyciski nie przeciągają
+      drag = { sx: e.clientX, sy: e.clientY, ox: box.offsetLeft, oy: box.offsetTop, moved: false };
+      head.setPointerCapture(e.pointerId);
+    });
+    head.addEventListener('pointermove', function (e) {
+      if (!drag) return;
+      const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      drag.moved = true;
+      setPos(drag.ox + dx, drag.oy + dy);
+    });
+    head.addEventListener('pointerup', function () {
+      if (!drag) return;
+      if (drag.moved) savePos();
+      else if (compact) setCompact(false);
+      else toggle();
+      drag = null;
+    });
+    window.addEventListener('resize', function () { setPos(box.offsetLeft, box.offsetTop); });
+
+    // przywrócenie stanu po odświeżeniu: rozwinięcie, wybrany heros, tryb kompaktowy
+    const ss = GM_getValue('hh_state', null);
+    if (ss) {
+      if (ss.selected && HEROES[ss.selected]) selected = ss.selected;
+      if (ss.open) { open = true; box.classList.add('open'); }
+      if (ss.compact) { compact = true; box.classList.add('compact'); }
+    }
+    showList();
+  }
+
+  // --- synchronizacja listy herosów z bazą ---
+  function syncHeroes(res) {
+    if (!res) return;                                  // brak wspólnej listy w bazie
+    if (Date.now() - lastEdit < 8000) return;          // własna zmiana jeszcze się zapisuje
+    const list = normList(res);
+    const obj = fromList(list);
+    if (JSON.stringify(obj) === JSON.stringify(HEROES)) return;
+    HEROES = obj;
+    rebuildTracked();
+    GM_setValue('hh_heroes', list);
+    if (currentMap) report(currentMap, true);
+    if (box && !editing) showList();
+  }
+
+  // --- pętle ---
+  function diag() {
+    return 'Engine: ' + (typeof W.Engine) +
+      '\nHero.d: ' + (W.Engine && W.Engine.hero ? typeof W.Engine.hero.d : 'brak') +
+      '\nNick: ' + getNick() + '\nMapa: ' + getMap() +
+      '\nOFFLINE: ' + OFFLINE;
+  }
+  if (typeof GM_registerMenuCommand === 'function') {
+    GM_registerMenuCommand('Pokaż okienko + diagnostyka', function () {
+      if (!box) createUI();
+      alert(diag());
+    });
+    GM_registerMenuCommand('Przywróć listę herosów z kodu', function () {
+      if (!confirm('Zastąpić obecną listę herosów listą z kodu skryptu (u wszystkich z ekipy)?')) return;
+      HEROES = {};
+      Object.keys(DEFAULT_HEROES).forEach(function (h) { HEROES[h] = DEFAULT_HEROES[h].slice(); });
+      if (box) commitHeroes();
+      else { rebuildTracked(); GM_setValue('hh_heroes', toList()); if (!OFFLINE) api('PUT', 'config/heroes', toList()); }
+    });
+  }
+  let logN = 0;
+
+  function tick() {
+    if (!box && ++logN % 10 === 1) console.log('[Herosi] czekam na grę...\n' + diag());
+    const n = getNick(), m = getMap();
+    if (!n || !m) return;          // jeszcze nie w grze (np. strona startowa)
+    nick = n;
+    if (!box) createUI();          // okienko pojawia się dopiero po wejściu do gry
+    if (m !== currentMap) {
+      if (currentMap) report(currentMap, false);   // wyjście ze starej mapy
+      currentMap = m;
+      report(currentMap, true);                    // wejście na nową
+      update();
+    }
+  }
+
+  setInterval(tick, 1000);
+  setInterval(function () { if (currentMap) report(currentMap, true); }, HEARTBEAT_MS);
+  setInterval(function () {
+    api('GET', 'maps', null, function (res) { data = res || {}; update(); });
+    api('GET', 'found', null, function (res) { found = res || {}; update(); });
+    api('GET', 'config/heroes', null, syncHeroes);
+  }, POLL_MS);
+  setInterval(function () { cleanupFound(); update(); }, 1000);   // żywy czasomierz i kolory
+})();
