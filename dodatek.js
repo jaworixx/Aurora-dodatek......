@@ -38,6 +38,7 @@
   const POLL_MS = 5000;
   const CALL_EXPIRE_SEC = 60;  // wezwanie wygasa po 60 s
   const MIN_W = 180, MAX_W = 600, MIN_H = 80;   // granice rozmiaru okienka
+  const SOUND_VOL = 0.6;       // głośność dźwięku komunikatu (0 = cisza, 1 = maksimum)
   /* ================================================ */
 
   // --- motywy kolorystyczne ---
@@ -53,7 +54,7 @@
     '#hh-box[data-theme="gold"]{--bg:rgba(30,22,10,.95);--hd:#4a3512;--bd:#b8892b;--tx:#f3e3b8;--mt:#b59a63;--ac:#ffcf5c;--hv:rgba(255,207,92,.09);}',
     '#hh-box[data-theme="blue"]{--bg:rgba(10,18,32,.95);--hd:#16335c;--bd:#3a6ea5;--tx:#dbe9ff;--mt:#8aa5c8;--ac:#5cb8ff;--hv:rgba(92,184,255,.09);}',
     '#hh-box[data-theme="green"]{--bg:rgba(10,24,16,.95);--hd:#1c4a2c;--bd:#3d9a5c;--tx:#dcf5e4;--mt:#8fb89c;--ac:#5fe38b;--hv:rgba(95,227,139,.09);}',
-    '#hh-box{position:fixed;z-index:10;width:230px;background:var(--bg);color:var(--tx);',
+    '#hh-box{position:fixed;z-index:50;width:230px;background:var(--bg);color:var(--tx);',
     'font:12px Arial,sans-serif;border:1px solid var(--bd);border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.6);',
     'transition:background .4s,border-color .4s;}',
     '#hh-box .hh-head{padding:7px 9px;background:var(--hd);border-radius:7px;cursor:move;display:flex;align-items:center;',
@@ -267,14 +268,90 @@
     });
   }
 
-  // --- okienka: znaleziono herosa (tylko u znalazcy) i wezwanie (u reszty) ---
-  function beep() {
+  // --- dźwięk: uderzenie pioruna / młota w ziemię (generowany w przeglądarce) ---
+  let audioCtx = null;
+  function getAudio() {
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return null;
+    if (!audioCtx) audioCtx = new C();
+    if (audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch (e) {} }
+    return audioCtx;
+  }
+  function noiseBuf(a, sec) {
+    const n = Math.floor(a.sampleRate * sec);
+    const b = a.createBuffer(1, n, a.sampleRate);
+    const d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    return b;
+  }
+  function thunder() {
     try {
-      const C = window.AudioContext || window.webkitAudioContext;
-      const a = new C(), o = a.createOscillator(), g = a.createGain();
-      o.connect(g); g.connect(a.destination);
-      o.frequency.value = 880; g.gain.value = 0.08;
-      o.start(); o.stop(a.currentTime + 0.35);
+      const a = getAudio();
+      if (!a) return;
+      const t = a.currentTime;
+
+      // wyjście z kompresorem, żeby nic nie trzeszczało
+      const comp = a.createDynamicsCompressor();
+      const master = a.createGain();
+      master.gain.value = Math.max(0, Math.min(1, SOUND_VOL));
+      comp.connect(master);
+      master.connect(a.destination);
+
+      // 1) głęboki „BUM”: sinus spadający z 120 do 32 Hz
+      const o1 = a.createOscillator(), g1 = a.createGain();
+      o1.type = 'sine';
+      o1.frequency.setValueAtTime(120, t);
+      o1.frequency.exponentialRampToValueAtTime(32, t + 0.8);
+      g1.gain.setValueAtTime(0.0001, t);
+      g1.gain.linearRampToValueAtTime(1, t + 0.01);
+      g1.gain.exponentialRampToValueAtTime(0.001, t + 1.7);
+      o1.connect(g1); g1.connect(comp);
+      o1.start(t); o1.stop(t + 1.8);
+
+      // 2) „ciało” uderzenia: trójkąt 70 → 25 Hz
+      const o2 = a.createOscillator(), g2 = a.createGain();
+      o2.type = 'triangle';
+      o2.frequency.setValueAtTime(70, t);
+      o2.frequency.exponentialRampToValueAtTime(25, t + 0.7);
+      g2.gain.setValueAtTime(0.0001, t);
+      g2.gain.linearRampToValueAtTime(0.5, t + 0.01);
+      g2.gain.exponentialRampToValueAtTime(0.001, t + 1.1);
+      o2.connect(g2); g2.connect(comp);
+      o2.start(t); o2.stop(t + 1.2);
+
+      // 3) huk uderzenia: szum z opadającym filtrem
+      const n1 = a.createBufferSource(), f1 = a.createBiquadFilter(), g3 = a.createGain();
+      n1.buffer = noiseBuf(a, 1.3);
+      f1.type = 'lowpass';
+      f1.frequency.setValueAtTime(2500, t);
+      f1.frequency.exponentialRampToValueAtTime(150, t + 0.9);
+      g3.gain.setValueAtTime(0.0001, t);
+      g3.gain.linearRampToValueAtTime(0.9, t + 0.005);
+      g3.gain.exponentialRampToValueAtTime(0.001, t + 1.2);
+      n1.connect(f1); f1.connect(g3); g3.connect(comp);
+      n1.start(t); n1.stop(t + 1.3);
+
+      // 4) trzask pioruna: krótki, jasny szum
+      const n2 = a.createBufferSource(), f2 = a.createBiquadFilter(), g4 = a.createGain();
+      n2.buffer = noiseBuf(a, 0.3);
+      f2.type = 'highpass';
+      f2.frequency.value = 3000;
+      g4.gain.setValueAtTime(0.0001, t);
+      g4.gain.linearRampToValueAtTime(0.6, t + 0.003);
+      g4.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      n2.connect(f2); f2.connect(g4); g4.connect(comp);
+      n2.start(t); n2.stop(t + 0.3);
+
+      // 5) dudnienie po uderzeniu: niski, długi szum
+      const n3 = a.createBufferSource(), f3 = a.createBiquadFilter(), g5 = a.createGain();
+      n3.buffer = noiseBuf(a, 3);
+      f3.type = 'lowpass';
+      f3.frequency.value = 220;
+      g5.gain.setValueAtTime(0.0001, t);
+      g5.gain.linearRampToValueAtTime(0.5, t + 0.12);
+      g5.gain.exponentialRampToValueAtTime(0.001, t + 2.6);
+      n3.connect(f3); f3.connect(g5); g5.connect(comp);
+      n3.start(t); n3.stop(t + 3);
     } catch (e) {}
   }
 
@@ -343,7 +420,7 @@
       shown[id] = true;
       if (f.by !== nick) return;
       popup({ title: '⚑ ZNALEZIONO HEROSA', text: 'Heros: ' + heroLabel(f.h) + '\nMapa: ' + f.m + '\nZnalazł: ' + f.by, h: f.h, m: f.m, canCall: true });
-      beep();
+      thunder();
     });
     // wezwanie: pokazuje się pozostałym dopiero po kliknięciu „Zawołaj"
     Object.keys(calls).forEach(function (k) {
@@ -354,7 +431,7 @@
       shown[id] = true;
       if (c.by === nick) return;
       popup({ title: '📣 ZNALEZIONO HEROSA!', text: 'Heros: ' + heroLabel(c.h) + '\nMapa: ' + c.m + '\nZnalazł: ' + c.by, urgent: true, ttl: 60000 });
-      beep(); setTimeout(beep, 450);
+      thunder();
     });
   }
 
@@ -856,6 +933,10 @@
     GM_registerMenuCommand('Test okienka', function () {
       if (!box) createUI();
       popup({ title: '⚑ TEST', text: 'Heros: Testowy\nMapa: Testowa\nZnalazł: ' + (nick || '?'), h: 'Test', m: 'Test', canCall: true });
+      thunder();
+    });
+    GM_registerMenuCommand('Test dźwięku', function () {
+      thunder();
     });
     GM_registerMenuCommand('Pokaż NPC na mapie', function () {
       alert(listNpcs().join('\n') || 'nie znaleziono żadnych NPC');
