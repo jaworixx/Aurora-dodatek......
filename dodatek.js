@@ -4,8 +4,6 @@
   /* ================= KONFIGURACJA ================= */
   // Adres Twojej bazy Firebase Realtime Database (bez końcowego /)
   const DB_URL = 'https://aurora-8d289-default-rtdb.europe-west1.firebasedatabase.app';
-  // Wspólny kod grupy – ustawcie taki sam u wszystkich osób
-  const ROOM = 'moja-ekipa';
   // Świat, na którym działa dodatek (dane są zbierane tylko od postaci z tego świata)
   const WORLD = 'helios';
 
@@ -18,6 +16,18 @@
 
   // zabezpieczenie: na innym świecie dodatek się nie uruchamia
   if (location.hostname.split('.')[0] !== WORLD) return;
+
+  // Kod ekipy: pytany raz przy pierwszym uruchomieniu i zapamiętany (nie leży w publicznym kodzie)
+  const ROOM = (function () {
+    let r = '';
+    try { r = GM_getValue('hh_room', ''); } catch (e) {}
+    if (!r) {
+      r = (prompt('Aurora: podaj kod ekipy') || '').trim();
+      if (r) GM_setValue('hh_room', r);
+    }
+    return r;
+  })();
+  if (!ROOM) return;
 
   const GREEN_SEC = 30;        // po wyjściu z mapy: zielona jeszcze przez 30 s
   const YELLOW_SEC = 120;      // potem żółta do 2 min, powyżej czerwona
@@ -578,6 +588,10 @@
     GM_registerMenuCommand('Pokaż okienko + diagnostyka', function () {
       if (!box) createUI();
       alert(diag());
+    });
+    GM_registerMenuCommand('Zmień kod ekipy', function () {
+      const r = (prompt('Aurora: podaj nowy kod ekipy') || '').trim();
+      if (r) { GM_setValue('hh_room', r); alert('Zapisano. Odśwież grę (Ctrl+F5).'); }
     });
     GM_registerMenuCommand('Przywróć listę herosów z kodu', function () {
       if (!confirm('Zastąpić obecną listę herosów listą z kodu skryptu (u wszystkich z ekipy)?')) return;
