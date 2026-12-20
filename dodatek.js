@@ -36,6 +36,7 @@
   const HEARTBEAT_MS = 15000;
   const FRESH_MS = 45000;      // brak sygnału dłużej niż to = gracz uznany za wyszłego
   const POLL_MS = 5000;
+  const CALL_EXPIRE_SEC = 60;  // wezwanie wygasa po 60 s
   /* ================================================ */
 
   // --- motywy kolorystyczne ---
@@ -51,7 +52,7 @@
     '#hh-box[data-theme="gold"]{--bg:rgba(30,22,10,.95);--hd:#4a3512;--bd:#b8892b;--tx:#f3e3b8;--mt:#b59a63;--ac:#ffcf5c;--hv:rgba(255,207,92,.09);}',
     '#hh-box[data-theme="blue"]{--bg:rgba(10,18,32,.95);--hd:#16335c;--bd:#3a6ea5;--tx:#dbe9ff;--mt:#8aa5c8;--ac:#5cb8ff;--hv:rgba(92,184,255,.09);}',
     '#hh-box[data-theme="green"]{--bg:rgba(10,24,16,.95);--hd:#1c4a2c;--bd:#3d9a5c;--tx:#dcf5e4;--mt:#8fb89c;--ac:#5fe38b;--hv:rgba(95,227,139,.09);}',
-    '#hh-box{position:fixed;z-index:2147483647;width:230px;background:var(--bg);color:var(--tx);',
+    '#hh-box{position:fixed;z-index:2147483646;width:230px;background:var(--bg);color:var(--tx);',
     'font:12px Arial,sans-serif;border:1px solid var(--bd);border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.6);',
     'transition:background .4s,border-color .4s;}',
     '#hh-box .hh-head{padding:7px 9px;background:var(--hd);border-radius:7px;cursor:move;display:flex;align-items:center;',
@@ -114,6 +115,26 @@
     '@keyframes hhHeadBlink{0%,100%{background:var(--hd);}50%{background:#a82a22;}}',
     '@keyframes hhDotBlink{0%,100%{opacity:1;}50%{opacity:.2;}}',
     '@keyframes hhIn{from{opacity:0;transform:translateY(-5px);}to{opacity:1;transform:none;}}'
+  ].join('');
+
+  // --- style okienek z komunikatami (znaleziono / wezwanie) ---
+  const POPUP_CSS = [
+    '.hh-pop{position:fixed;z-index:2147483647;top:25%;left:50%;transform:translateX(-50%);width:290px;',
+    'background:rgba(20,20,25,.97);color:#eee;font:13px Arial,sans-serif;border:2px solid #ff4136;border-radius:10px;',
+    'box-shadow:0 4px 18px rgba(0,0,0,.7);animation:hhPopBorder 1s ease-in-out infinite;}',
+    '.hh-pop.urgent{background:rgba(90,16,12,.98);}',
+    '.hh-pop .hh-phead{padding:8px 12px;cursor:move;font-weight:bold;color:#ff6b61;user-select:none;touch-action:none;',
+    'border-bottom:1px solid rgba(255,65,54,.5);border-radius:8px 8px 0 0;}',
+    '.hh-pop.urgent .hh-phead{color:#fff;}',
+    '.hh-pop .hh-ptext{white-space:pre-line;padding:12px;font-size:14px;line-height:1.4;}',
+    '.hh-pop .hh-pbtns{padding:0 12px 12px;display:flex;gap:8px;}',
+    '.hh-pop button{flex:1;background:rgba(255,255,255,.08);border:1px solid #888;color:#eee;border-radius:5px;',
+    'cursor:pointer;padding:6px 9px;font:13px Arial,sans-serif;}',
+    '.hh-pop button:hover{background:rgba(255,255,255,.22);}',
+    '.hh-pop button.hh-callbtn{background:#a82a22;border-color:#ff4136;font-weight:bold;}',
+    '.hh-pop button:disabled{opacity:.6;cursor:default;}',
+    '@keyframes hhPopBorder{0%,100%{border-color:#ff4136;box-shadow:0 0 4px rgba(255,65,54,.4);}',
+    '50%{border-color:#ffb3ad;box-shadow:0 0 22px rgba(255,65,54,.95);}}'
   ].join('');
 
   // --- odczyt danych z gry (stary i nowy interfejs) ---
@@ -185,6 +206,7 @@
   let compact = false, editing = false, lastEdit = 0;
   let box = null, head = null, content = null, mini = null, themeIdx = 0;
   let rows = [], heroItems = [], miniDots = [], found = {};
+  let calls = {}, shown = {}, spotted = {};
   // tryb offline: historia map przetrwa odświeżenie gry
   if (OFFLINE) { try { data = GM_getValue('hh_data', {}) || {}; found = GM_getValue('hh_found', {}) || {}; } catch (e) {} }
 
@@ -204,7 +226,7 @@
     const f = found[key(h)];
     return isFresh(f) ? f : null;
   }
-  // sprzątanie wygasłych oznaczeń (usuwa je ten, kto je ustawił)
+  // sprzątanie wygasłych oznaczeń i wezwań (usuwa je ten, kto je ustawił)
   function cleanupFound() {
     Object.keys(found).forEach(function (k) {
       const f = found[k];
@@ -213,6 +235,104 @@
         if (OFFLINE) GM_setValue('hh_found', found);
         else api('DELETE', 'found/' + k, null);
       }
+    });
+    Object.keys(calls).forEach(function (k) {
+      const c = calls[k];
+      if (c && Date.now() - c.t > CALL_EXPIRE_SEC * 1000 && (OFFLINE || c.by === nick)) {
+        delete calls[k];
+        api('DELETE', 'call/' + k, null);
+      }
+    });
+  }
+
+  // --- okienka: znaleziono herosa (tylko u znalazcy) i wezwanie (u reszty) ---
+  function beep() {
+    try {
+      const C = window.AudioContext || window.webkitAudioContext;
+      const a = new C(), o = a.createOscillator(), g = a.createGain();
+      o.connect(g); g.connect(a.destination);
+      o.frequency.value = 880; g.gain.value = 0.08;
+      o.start(); o.stop(a.currentTime + 0.35);
+    } catch (e) {}
+  }
+
+  function popup(opt) {
+    const p = el('div', 'hh-pop' + (opt.urgent ? ' urgent' : ''));
+    const n = document.querySelectorAll('.hh-pop').length;
+    p.style.top = (25 + n * 4) + '%';            // kolejne okienka lekko niżej
+    const hd = el('div', 'hh-phead', opt.title);
+    p.appendChild(hd);
+    p.appendChild(el('div', 'hh-ptext', opt.text));
+    const btns = el('div', 'hh-pbtns');
+    if (opt.canCall) {
+      const call = el('button', 'hh-callbtn', '📣 Zawołaj');
+      call.type = 'button';
+      call.onclick = function () {
+        callRest(opt.h, opt.m);
+        call.textContent = 'Wezwano ✔';
+        call.disabled = true;
+      };
+      btns.appendChild(call);
+    }
+    const ok = el('button', '', 'Zamknij');
+    ok.type = 'button';
+    ok.onclick = function () { p.remove(); };
+    btns.appendChild(ok);
+    p.appendChild(btns);
+    document.body.appendChild(p);
+
+    // przeciąganie okienka za pasek tytułu
+    let d = null;
+    hd.addEventListener('pointerdown', function (e) {
+      const r = p.getBoundingClientRect();
+      p.style.transform = 'none';
+      p.style.left = r.left + 'px';
+      p.style.top = r.top + 'px';
+      d = { sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top };
+      hd.setPointerCapture(e.pointerId);
+    });
+    hd.addEventListener('pointermove', function (e) {
+      if (!d) return;
+      const x = Math.min(Math.max(0, d.ox + e.clientX - d.sx), window.innerWidth - p.offsetWidth);
+      const y = Math.min(Math.max(0, d.oy + e.clientY - d.sy), window.innerHeight - 40);
+      p.style.left = x + 'px';
+      p.style.top = y + 'px';
+    });
+    hd.addEventListener('pointerup', function () { d = null; });
+
+    if (opt.ttl) setTimeout(function () { p.remove(); }, opt.ttl);
+  }
+
+  function callRest(h, m) {
+    const k = key(h);
+    const c = { h: h, m: m, by: nick || '?', t: Date.now() };
+    calls[k] = c;
+    shown['c' + k + c.t] = true;       // własnego wezwania nie pokazujemy sobie
+    api('PUT', 'call/' + k, c);
+  }
+
+  function checkAlerts() {
+    // okienko o znalezieniu: tylko u osoby, która znalazła herosa
+    Object.keys(found).forEach(function (k) {
+      const f = found[k];
+      if (!isFresh(f)) return;
+      const id = 'f' + k + f.t;
+      if (shown[id]) return;
+      shown[id] = true;
+      if (f.by !== nick) return;
+      popup({ title: '⚑ ZNALEZIONO HEROSA', text: f.h + '\n' + f.m, h: f.h, m: f.m, canCall: true });
+      beep();
+    });
+    // wezwanie: pokazuje się pozostałym dopiero po kliknięciu „Zawołaj"
+    Object.keys(calls).forEach(function (k) {
+      const c = calls[k];
+      if (!c || !c.t || Date.now() - c.t > CALL_EXPIRE_SEC * 1000) return;
+      const id = 'c' + k + c.t;
+      if (shown[id]) return;
+      shown[id] = true;
+      if (c.by === nick) return;
+      popup({ title: '📣 ' + c.by + ' WZYWA!', text: c.h + '\n' + c.m, urgent: true, ttl: 60000 });
+      beep(); setTimeout(beep, 450);
     });
   }
 
@@ -451,6 +571,7 @@
   // odświeża tylko kolory i teksty (bez przebudowy, żeby animacje się nie zrywały)
   function update() {
     if (!box) return;
+    checkAlerts();
     let any = false;
     Object.keys(found).forEach(function (k) { if (isFresh(found[k])) any = true; });
     box.classList.toggle('alert', any);       // mruganie paska, gdy ktoś znalazł herosa
@@ -495,7 +616,7 @@
   // --- interfejs (tworzony dopiero po wejściu do gry) ---
   function createUI() {
     const st = document.createElement('style');
-    st.textContent = CSS;
+    st.textContent = CSS + POPUP_CSS;
     document.head.appendChild(st);
 
     box = document.createElement('div');
@@ -577,6 +698,30 @@
     if (box && !editing) showList();
   }
 
+  // --- automatyczne wykrywanie herosa na mapie (po nazwie z listy) ---
+  function scanHeroes() {
+    if (!currentMap || !nick) return;
+    const names = {};
+    Object.keys(HEROES).forEach(function (h) { names[h.toLowerCase()] = h; });
+    const nicks = [];
+    try {
+      const o = W.Engine.npcs.check();
+      for (const id in o) { const nm = o[id] && o[id].d && o[id].d.nick; if (nm) nicks.push(nm); }
+    } catch (e) {}
+    try {
+      if (W.g && W.g.npc) for (const id in W.g.npc) { const nm = W.g.npc[id] && W.g.npc[id].nick; if (nm) nicks.push(nm); }
+    } catch (e) {}
+    const seen = {};
+    nicks.forEach(function (nm) {
+      const h = names[String(nm).toLowerCase()];
+      if (!h) return;
+      const id = key(h) + '|' + currentMap;
+      seen[id] = true;
+      if (!spotted[id]) { spotted[id] = true; setFound(h, currentMap); }
+    });
+    Object.keys(spotted).forEach(function (id) { if (!seen[id]) delete spotted[id]; });
+  }
+
   // --- pętle ---
   function diag() {
     return 'Engine: ' + (typeof W.Engine) +
@@ -615,6 +760,7 @@
       report(currentMap, true);                    // wejście na nową
       update();
     }
+    scanHeroes();
   }
 
   setInterval(tick, 1000);
@@ -622,6 +768,7 @@
   setInterval(function () {
     api('GET', 'maps', null, function (res) { data = res || {}; update(); });
     api('GET', 'found', null, function (res) { found = res || {}; update(); });
+    api('GET', 'call', null, function (res) { calls = res || {}; update(); });
     api('GET', 'config/heroes', null, syncHeroes);
   }, POLL_MS);
   setInterval(function () { cleanupFound(); update(); }, 1000);   // żywy czasomierz i kolory
