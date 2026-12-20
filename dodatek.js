@@ -155,12 +155,13 @@
 
   // --- lista herosów (edytowalna w okienku) ---
   let HEROES = {};
+  let LEVELS = {};      // poziomy herosów: { 'Nazwa': '120' }
   const TRACKED = {};   // tylko mapy z listy herosów trafiają do bazy
 
   function normList(res) {
     const arr = Array.isArray(res) ? res : Object.values(res || {});
     return arr.filter(Boolean).map(function (it) {
-      return { n: String(it.n || ''), m: Array.isArray(it.m) ? it.m : Object.values(it.m || {}) };
+      return { n: String(it.n || ''), l: String(it.l || ''), m: Array.isArray(it.m) ? it.m : Object.values(it.m || {}) };
     }).filter(function (it) { return it.n; });
   }
   function fromList(list) {
@@ -168,8 +169,13 @@
     normList(list).forEach(function (it) { obj[it.n] = it.m.slice(); });
     return obj;
   }
+  function levelsFromList(list) {
+    const obj = {};
+    normList(list).forEach(function (it) { if (it.l) obj[it.n] = it.l; });
+    return obj;
+  }
   function toList() {
-    return Object.keys(HEROES).map(function (n) { return { n: n, m: HEROES[n] }; });
+    return Object.keys(HEROES).map(function (n) { return { n: n, l: LEVELS[n] || '', m: HEROES[n] }; });
   }
   function rebuildTracked() {
     Object.keys(TRACKED).forEach(function (k) { delete TRACKED[k]; });
@@ -180,7 +186,7 @@
   (function initHeroes() {
     let saved = null;
     try { saved = GM_getValue('hh_heroes', null); } catch (e) {}
-    if (saved) HEROES = fromList(saved);
+    if (saved) { HEROES = fromList(saved); LEVELS = levelsFromList(saved); }
     else Object.keys(DEFAULT_HEROES).forEach(function (h) { HEROES[h] = DEFAULT_HEROES[h].slice(); });
     rebuildTracked();
   })();
@@ -320,7 +326,7 @@
       if (shown[id]) return;
       shown[id] = true;
       if (f.by !== nick) return;
-      popup({ title: '⚑ ZNALEZIONO HEROSA', text: f.h + '\n' + f.m, h: f.h, m: f.m, canCall: true });
+      popup({ title: '⚑ ZNALEZIONO HEROSA', text: heroLabel(f.h) + '\n' + f.m, h: f.h, m: f.m, canCall: true });
       beep();
     });
     // wezwanie: pokazuje się pozostałym dopiero po kliknięciu „Zawołaj"
@@ -331,7 +337,7 @@
       if (shown[id]) return;
       shown[id] = true;
       if (c.by === nick) return;
-      popup({ title: '📣 ' + c.by + ' WZYWA!', text: c.h + '\n' + c.m, urgent: true, ttl: 60000 });
+      popup({ title: '📣 ' + c.by + ' WZYWA!', text: heroLabel(c.h) + '\n' + c.m, urgent: true, ttl: 60000 });
       beep(); setTimeout(beep, 450);
     });
   }
@@ -426,8 +432,31 @@
   function removeHero(name) {
     if (!confirm('Usunąć herosa „' + name + '” z listy?')) return;
     delete HEROES[name];
+    delete LEVELS[name];
     if (found[key(name)]) setFound(name, null);
     if (selected === name) { selected = null; editing = false; }
+    commitHeroes();
+  }
+  function heroLabel(h) {
+    return h + (LEVELS[h] ? ' (lvl ' + LEVELS[h] + ')' : '');
+  }
+  function renameHero(old, nu) {
+    nu = String(nu || '').trim();
+    if (!nu || nu === old) return;
+    if (HEROES[nu]) { alert('Heros o nazwie „' + nu + '” już istnieje.'); return; }
+    const next = {};
+    Object.keys(HEROES).forEach(function (h) {          // zachowuje kolejność na liście
+      if (h === old) next[nu] = HEROES[h]; else next[h] = HEROES[h];
+    });
+    HEROES = next;
+    if (LEVELS[old]) { LEVELS[nu] = LEVELS[old]; delete LEVELS[old]; }
+    if (found[key(old)]) setFound(old, null);
+    if (selected === old) selected = nu;
+    commitHeroes();
+  }
+  function setLevel(h, v) {
+    v = String(v || '').replace(/\D/g, '').slice(0, 4);   // same cyfry, max 4
+    if (v) LEVELS[h] = v; else delete LEVELS[h];
     commitHeroes();
   }
   function addMap(h, m) {
@@ -494,16 +523,34 @@
       Object.keys(HEROES).forEach(function (h, i) {
         const d = el('div', 'hh-hero hh-in');
         d.style.animationDelay = (i * 40) + 'ms';
-        const lab = el('span', '', h);
+        const lab = el('span', '', heroLabel(h));
         lab.style.flex = '1';
         const ad = el('span', 'hh-alertdot');
         d.appendChild(lab); d.appendChild(ad);
         if (editing) {
+          const ren = el('button', 'hh-del', '✎');
+          ren.type = 'button';
+          ren.title = 'Zmień nazwę';
+          ren.style.color = 'var(--ac)';
+          ren.onclick = function (ev) {
+            ev.stopPropagation();
+            const v = prompt('Nowa nazwa herosa (bez lvl, dokładnie jak w grze):', h);
+            if (v !== null) renameHero(h, v);
+          };
+          const lv = el('button', 'hh-del', 'lvl');
+          lv.type = 'button';
+          lv.title = 'Ustaw poziom herosa';
+          lv.style.color = 'var(--ac)';
+          lv.onclick = function (ev) {
+            ev.stopPropagation();
+            const v = prompt('Poziom herosa (puste = bez poziomu):', LEVELS[h] || '');
+            if (v !== null) setLevel(h, v);
+          };
           const del = el('button', 'hh-del', '✕');
           del.type = 'button';
           del.title = 'Usuń herosa';
           del.onclick = function (ev) { ev.stopPropagation(); removeHero(h); };
-          d.appendChild(del);
+          d.appendChild(ren); d.appendChild(lv); d.appendChild(del);
         }
         d.onclick = function () { selected = h; editing = false; showList(); };
         content.appendChild(d);
@@ -521,7 +568,7 @@
     const back = el('div', 'hh-back', '← wróć');
     back.onclick = function () { selected = null; editing = false; showList(); };
     content.appendChild(back);
-    content.appendChild(el('div', 'hh-name', selected));
+    content.appendChild(el('div', 'hh-name', heroLabel(selected)));
     HEROES[selected].forEach(function (m, i) {
       const row = el('div', 'hh-row hh-in');
       row.style.animationDelay = (i * 35) + 'ms';
@@ -689,31 +736,40 @@
     if (!res) return;                                  // brak wspólnej listy w bazie
     if (Date.now() - lastEdit < 8000) return;          // własna zmiana jeszcze się zapisuje
     const list = normList(res);
-    const obj = fromList(list);
-    if (JSON.stringify(obj) === JSON.stringify(HEROES)) return;
+    const obj = fromList(list), lv = levelsFromList(list);
+    if (JSON.stringify(obj) === JSON.stringify(HEROES) && JSON.stringify(lv) === JSON.stringify(LEVELS)) return;
     HEROES = obj;
+    LEVELS = lv;
     rebuildTracked();
     GM_setValue('hh_heroes', list);
     if (currentMap) report(currentMap, true);
     if (box && !editing) showList();
   }
 
-  // --- automatyczne wykrywanie herosa na mapie (po nazwie z listy) ---
+  // --- odczyt NPC z gry (kilka sposobów, stary i nowy interfejs) ---
+  function listNpcs() {
+    const out = [];
+    const fromObj = function (o) {
+      Object.keys(o || {}).forEach(function (id) {
+        const n = o[id] && ((o[id].d && o[id].d.nick) || o[id].nick);
+        if (n) out.push(String(n));
+      });
+    };
+    try { fromObj(W.Engine.npcs.check()); } catch (e) {}
+    try { fromObj(W.Engine.npcs.getDrawableList()); } catch (e) {}
+    try { fromObj(W.g.npc); } catch (e) {}
+    return out;
+  }
+
+  // --- automatyczne wykrywanie herosa na mapie (po nazwie z listy, bez lvl) ---
   function scanHeroes() {
     if (!currentMap || !nick) return;
     const names = {};
     Object.keys(HEROES).forEach(function (h) { names[h.toLowerCase()] = h; });
-    const nicks = [];
-    try {
-      const o = W.Engine.npcs.check();
-      for (const id in o) { const nm = o[id] && o[id].d && o[id].d.nick; if (nm) nicks.push(nm); }
-    } catch (e) {}
-    try {
-      if (W.g && W.g.npc) for (const id in W.g.npc) { const nm = W.g.npc[id] && W.g.npc[id].nick; if (nm) nicks.push(nm); }
-    } catch (e) {}
+    const nicks = listNpcs();
     const seen = {};
     nicks.forEach(function (nm) {
-      const h = names[String(nm).toLowerCase()];
+      const h = names[String(nm).trim().toLowerCase()];
       if (!h) return;
       const id = key(h) + '|' + currentMap;
       seen[id] = true;
@@ -734,6 +790,13 @@
       if (!box) createUI();
       alert(diag());
     });
+    GM_registerMenuCommand('Test okienka', function () {
+      if (!box) createUI();
+      popup({ title: '⚑ TEST', text: 'Heros testowy\nMapa testowa', h: 'Test', m: 'Test', canCall: true });
+    });
+    GM_registerMenuCommand('Pokaż NPC na mapie', function () {
+      alert(listNpcs().join('\n') || 'nie znaleziono żadnych NPC');
+    });
     GM_registerMenuCommand('Zmień kod ekipy', function () {
       const r = (prompt('Aurora: podaj nowy kod ekipy') || '').trim();
       if (r) { GM_setValue('hh_room', r); alert('Zapisano. Odśwież grę (Ctrl+F5).'); }
@@ -741,6 +804,7 @@
     GM_registerMenuCommand('Przywróć listę herosów z kodu', function () {
       if (!confirm('Zastąpić obecną listę herosów listą z kodu skryptu (u wszystkich z ekipy)?')) return;
       HEROES = {};
+      LEVELS = {};
       Object.keys(DEFAULT_HEROES).forEach(function (h) { HEROES[h] = DEFAULT_HEROES[h].slice(); });
       if (box) commitHeroes();
       else { rebuildTracked(); GM_setValue('hh_heroes', toList()); if (!OFFLINE) api('PUT', 'config/heroes', toList()); }
